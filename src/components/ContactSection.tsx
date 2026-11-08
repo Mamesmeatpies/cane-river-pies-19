@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { Bell, Phone, Mail, Send } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -13,6 +13,10 @@ const ContactSection = () => {
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
+  const [contactHoneypot, setContactHoneypot] = useState("");
+  const [newsletterHoneypot, setNewsletterHoneypot] = useState("");
+  const contactStartedAt = useRef(Date.now());
+  const newsletterStartedAt = useRef(Date.now());
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,6 +28,8 @@ const ContactSection = () => {
         email: form.email.trim(),
         phone: form.phone.trim() || undefined,
         message: form.message.trim(),
+        honeypot: contactHoneypot,
+        formStartedAt: contactStartedAt.current,
       });
       toast({
         title: "Message sent!",
@@ -34,6 +40,7 @@ const ContactSection = () => {
             : "We received your message, but the email confirmation did not send.",
       });
       setForm({ name: "", email: "", phone: "", message: "" });
+      contactStartedAt.current = Date.now();
     } catch {
       toast({
         title: "Message not sent",
@@ -53,6 +60,8 @@ const ContactSection = () => {
       const result = await submitNewsletterSignup({
         name: newsletterName.trim(),
         email: newsletterEmail.trim(),
+        honeypot: newsletterHoneypot,
+        formStartedAt: newsletterStartedAt.current,
       });
 
       toast({
@@ -65,6 +74,7 @@ const ContactSection = () => {
       });
       setNewsletterName("");
       setNewsletterEmail("");
+      newsletterStartedAt.current = Date.now();
     } catch {
       toast({
         title: "Signup not saved",
@@ -141,6 +151,16 @@ const ContactSection = () => {
               <form onSubmit={handleNewsletterSubmit} className="space-y-3">
                 <input
                   type="text"
+                  name="company_website"
+                  value={newsletterHoneypot}
+                  onChange={(e) => setNewsletterHoneypot(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="absolute -left-[10000px] h-px w-px opacity-0"
+                />
+                <input
+                  type="text"
                   placeholder="Your Name"
                   required
                   maxLength={100}
@@ -170,6 +190,16 @@ const ContactSection = () => {
 
           {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-5">
+            <input
+              type="text"
+              name="website_url"
+              value={contactHoneypot}
+              onChange={(e) => setContactHoneypot(e.target.value)}
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              className="absolute -left-[10000px] h-px w-px opacity-0"
+            />
             <input
               type="text"
               placeholder="Your Name"

@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+tmp/
+.git/
+.agents/
+.codex/
+node_modules/
+dist/
+*.log

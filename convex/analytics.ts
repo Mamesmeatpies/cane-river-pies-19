@@ -1,5 +1,6 @@
 import { internalQuery, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { getLegacyAdminAccess } from "./adminAccess";
 
 const DEDUPE_WINDOW_MS = 30_000;
 const SUMMARY_EVENT_LIMIT = 5_000;
@@ -13,20 +14,6 @@ const deviceTypeValidator = v.union(
   v.literal("bot"),
   v.literal("unknown")
 );
-
-const getAdminAccess = (adminKey: string) => {
-  const configuredKey = process.env.ADMIN_PORTAL_KEY;
-
-  if (!configuredKey) {
-    return "missing";
-  }
-
-  if (adminKey !== configuredKey) {
-    return "denied";
-  }
-
-  return "granted";
-};
 
 const getDayKey = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
 
@@ -208,7 +195,7 @@ export const summaryForAdmin = query({
     adminKey: v.string(),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const access = getLegacyAdminAccess(args.adminKey);
 
     if (access !== "granted") {
       return {

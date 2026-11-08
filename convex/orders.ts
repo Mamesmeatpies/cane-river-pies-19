@@ -1,36 +1,23 @@
-import { internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { getLegacyAdminAccess, verifyAdminAccess } from "./adminAccess";
+import { internal } from "./_generated/api";
 
 const MINI_PRODUCT_IDS = new Set(["mini", "mini-unfried"]);
 const MINI_MINIMUM_DOZENS = 2;
-const fulfillmentStatusValidator = v.union(
+const ORDER_DUE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const fulfillmentStatusValidator = v.union(
   v.literal("new"),
   v.literal("confirmed"),
-  v.literal("in_kitchen"),
-  v.literal("ready"),
   v.literal("completed"),
   v.literal("canceled")
 );
-const fulfillmentMethodValidator = v.union(
+export const fulfillmentMethodValidator = v.union(
   v.literal("pickup"),
   v.literal("delivery"),
   v.literal("event"),
   v.literal("unknown")
 );
-
-const getAdminAccess = (adminKey: string) => {
-  const configuredKey = process.env.ADMIN_PORTAL_KEY;
-
-  if (!configuredKey) {
-    return "missing";
-  }
-
-  if (adminKey !== configuredKey) {
-    return "denied";
-  }
-
-  return "granted";
-};
 
 export const create = mutation({
   args: {
@@ -130,6 +117,7 @@ export const create = mutation({
       neededBy: args.neededBy,
       assignedTo: args.assignedTo,
       internalNotes: args.internalNotes,
+      dueAt: now + ORDER_DUE_WINDOW_MS,
       lastFulfillmentUpdateAt: now,
       createdAt: now,
     });
@@ -142,7 +130,7 @@ export const listForAdmin = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const access = getLegacyAdminAccess(args.adminKey);
 
     if (access !== "granted") {
       return {
@@ -180,9 +168,55 @@ export const listLatestInternal = internalQuery({
   },
 });
 
-export const updateFulfillmentForAdmin = mutation({
+export const backfillDueDatesInternal = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const orders = await ctx.db.query("orders").withIndex("by_dueAt", (q) => q.eq("dueAt", undefined)).take(100);
+
+    for (const order of orders) {
+      await ctx.db.patch(order._id, {
+        dueAt: order.createdAt + ORDER_DUE_WINDOW_MS,
+      });
+    }
+
+    return { updated: orders.length, hasMore: orders.length === 100 };
+  },
+});
+
+export const listOverdueForNotificationInternal = internalQuery({
   args: {
-    adminKey: v.string(),
+    now: v.number(),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.limit ?? 100, 1), 100);
+    const [legacyNewOrders, newOrders, confirmedOrders] = await Promise.all([
+      ctx.db.query("orders").withIndex("by_fulfillmentStatus_and_dueAt", (q) => q.eq("fulfillmentStatus", undefined).lt("dueAt", args.now)).take(limit),
+      ctx.db.query("orders").withIndex("by_fulfillmentStatus_and_dueAt", (q) => q.eq("fulfillmentStatus", "new").lt("dueAt", args.now)).take(limit),
+      ctx.db.query("orders").withIndex("by_fulfillmentStatus_and_dueAt", (q) => q.eq("fulfillmentStatus", "confirmed").lt("dueAt", args.now)).take(limit),
+    ]);
+
+    return [...legacyNewOrders, ...newOrders, ...confirmedOrders]
+      .filter((order) => !order.overdueNoticeSentAt)
+      .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))
+      .slice(0, limit);
+  },
+});
+
+export const markOverdueNoticesSentInternal = internalMutation({
+  args: {
+    ids: v.array(v.id("orders")),
+    sentAt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    for (const id of args.ids) {
+      await ctx.db.patch(id, { overdueNoticeSentAt: args.sentAt });
+    }
+  },
+});
+
+export const updateFulfillmentInternal = internalMutation({
+  args: {
     id: v.id("orders"),
     fulfillmentStatus: fulfillmentStatusValidator,
     fulfillmentMethod: fulfillmentMethodValidator,
@@ -191,13 +225,15 @@ export const updateFulfillmentForAdmin = mutation({
     internalNotes: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const order = await ctx.db.get(args.id);
 
-    if (access !== "granted") {
-      return {
-        access,
-      };
+    if (!order) {
+      throw new Error("Order not found.");
     }
+
+    const requestedDueAt = args.neededBy ? Date.parse(args.neededBy) : Number.NaN;
+    const dueAt = Number.isFinite(requestedDueAt) ? requestedDueAt : order.dueAt ?? order.createdAt + ORDER_DUE_WINDOW_MS;
+    const dueDateChanged = order.dueAt !== undefined && Math.abs(order.dueAt - dueAt) >= 60_000;
 
     await ctx.db.patch(args.id, {
       fulfillmentStatus: args.fulfillmentStatus,
@@ -205,7 +241,40 @@ export const updateFulfillmentForAdmin = mutation({
       neededBy: args.neededBy,
       assignedTo: args.assignedTo,
       internalNotes: args.internalNotes,
+      dueAt,
+      overdueNoticeSentAt: dueDateChanged ? undefined : order.overdueNoticeSentAt,
       lastFulfillmentUpdateAt: Date.now(),
+    });
+  },
+});
+
+export const updateFulfillmentForAdmin = action({
+  args: {
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
+    id: v.id("orders"),
+    fulfillmentStatus: fulfillmentStatusValidator,
+    fulfillmentMethod: fulfillmentMethodValidator,
+    neededBy: v.optional(v.string()),
+    assignedTo: v.optional(v.string()),
+    internalNotes: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ access: "missing" | "denied" | "granted" }> => {
+    const { access } = await verifyAdminAccess(args);
+
+    if (access !== "granted") {
+      return {
+        access,
+      };
+    }
+
+    await ctx.runMutation(internal.orders.updateFulfillmentInternal, {
+      id: args.id,
+      fulfillmentStatus: args.fulfillmentStatus,
+      fulfillmentMethod: args.fulfillmentMethod,
+      neededBy: args.neededBy,
+      assignedTo: args.assignedTo,
+      internalNotes: args.internalNotes,
     });
 
     return {

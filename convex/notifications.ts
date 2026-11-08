@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { action } from "./_generated/server";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 
 const notificationEmail = process.env.RESEND_TO_EMAIL ?? "mamesmeatpies@gmail.com";
 const publicSiteUrl = (process.env.PUBLIC_SITE_URL ?? "https://www.mamescanerivermeatpies.com").replace(/\/$/, "");
@@ -32,6 +32,20 @@ const escapeHtml = (value: string) =>
 const formatCurrency = (value: number) => `$${value.toFixed(2)}`;
 
 const textToHtml = (value: string) => escapeHtml(value).replace(/\n/g, "<br />");
+
+const validateHumanSubmission = ({
+  honeypot,
+  formStartedAt,
+}: {
+  honeypot?: string;
+  formStartedAt?: number;
+}) => {
+  const elapsed = formStartedAt === undefined ? undefined : Date.now() - formStartedAt;
+
+  if (honeypot?.trim() || (elapsed !== undefined && (elapsed < 2_500 || elapsed > 2 * 60 * 60 * 1000))) {
+    throw new Error("Submission rejected.");
+  }
+};
 
 const wrapEmailHtml = (content: string) =>
   `<div style="background:#f7f1e8;padding:24px;font-family:Arial,sans-serif;line-height:1.6;color:#2a211c">
@@ -130,33 +144,58 @@ export const submitContactMessage = action({
     email: v.string(),
     phone: v.optional(v.string()),
     message: v.string(),
+    honeypot: v.optional(v.string()),
+    formStartedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const messageId = await ctx.runMutation(api.contactMessages.create, args);
-    const phone = args.phone ?? "Not provided";
+    validateHumanSubmission(args);
+    const name = args.name.trim();
+    const email = args.email.trim().toLowerCase();
+    const phoneValue = args.phone?.trim();
+    const message = args.message.trim();
+
+    if (
+      name.length < 2 ||
+      name.length > 100 ||
+      email.length > 255 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      message.length < 8 ||
+      message.length > 1000 ||
+      /^[A-Za-z]{16,30}$/.test(message)
+    ) {
+      throw new Error("Please enter a valid contact message.");
+    }
+
+    const messageId = await ctx.runMutation(internal.contactMessages.createInternal, {
+      name,
+      email,
+      ...(phoneValue ? { phone: phoneValue } : {}),
+      message,
+    });
+    const phone = phoneValue ?? "Not provided";
 
     const notificationSent = await sendAdminEmail({
-      subject: `New contact message from ${args.name}`,
-      replyTo: args.email,
+      subject: `New contact message from ${name}`,
+      replyTo: email,
       text: [
-        `New contact message from ${args.name}`,
-        `Email: ${args.email}`,
+        `New contact message from ${name}`,
+        `Email: ${email}`,
         `Phone: ${phone}`,
         "",
         "Message:",
-        args.message,
+        message,
       ].join("\n"),
     });
 
-    const customerEmailSent = await sendCustomerEmail(args.email, {
+    const customerEmailSent = await sendCustomerEmail(email, {
       subject: "We received your message",
       text: [
-        `Hi ${args.name},`,
+        `Hi ${name},`,
         "",
         "Thanks for reaching out to Mame's Meat Pies. We received your message and will follow up soon.",
         "",
         "Your message:",
-        args.message,
+        message,
         "",
         "You can also reach us at 800-318-7135 if you need us sooner.",
       ].join("\n"),
@@ -216,12 +255,21 @@ export const submitNewsletterSignup = action({
   args: {
     name: v.optional(v.string()),
     email: v.string(),
+    honeypot: v.optional(v.string()),
+    formStartedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    validateHumanSubmission(args);
     const name = args.name?.trim();
-    const result = await ctx.runMutation(api.newsletterSubscribers.subscribe, {
+    const email = args.email.trim().toLowerCase();
+
+    if ((name?.length ?? 0) > 100 || email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error("Please enter a valid email address.");
+    }
+
+    const result = await ctx.runMutation(internal.newsletterSubscribers.subscribeInternal, {
       ...(name ? { name } : {}),
-      email: args.email,
+      email,
       source: "contact-section",
     });
 
@@ -229,13 +277,13 @@ export const submitNewsletterSignup = action({
       ? false
       : await sendAdminEmail({
           subject: "New Mame's email list signup",
-          replyTo: args.email,
-          text: [`New email list signup`, `Name: ${name || "Not provided"}`, `Email: ${args.email}`].join("\n"),
+          replyTo: email,
+          text: [`New email list signup`, `Name: ${name || "Not provided"}`, `Email: ${email}`].join("\n"),
         });
 
     const customerEmailSent = result.alreadySubscribed
       ? false
-      : await sendCustomerEmail(args.email, {
+      : await sendCustomerEmail(email, {
           subject: "Thanks for joining the Mame's Meat Pies email list",
           text: [
             `Hi ${name || "there"},`,

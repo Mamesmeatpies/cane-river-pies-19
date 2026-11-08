@@ -1,5 +1,6 @@
 import { internalQuery, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { getLegacyAdminAccess } from "./adminAccess";
 
 const platformValidator = v.union(
   v.literal("instagram"),
@@ -7,20 +8,6 @@ const platformValidator = v.union(
   v.literal("website"),
   v.literal("other")
 );
-
-const getAdminAccess = (adminKey: string) => {
-  const configuredKey = process.env.ADMIN_PORTAL_KEY;
-
-  if (!configuredKey) {
-    return "missing";
-  }
-
-  if (adminKey !== configuredKey) {
-    return "denied";
-  }
-
-  return "granted";
-};
 
 export const create = mutation({
   args: {
@@ -45,7 +32,7 @@ export const listForAdmin = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const access = getLegacyAdminAccess(args.adminKey);
 
     if (access !== "granted") {
       return {

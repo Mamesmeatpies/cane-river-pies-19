@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Menu, X, ShoppingCart } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useCart } from "@/context/CartContext";
 import BuyNowPrompt from "@/components/BuyNowPrompt";
 
@@ -10,7 +11,7 @@ const navLinks = [
   { label: "Testimonials", href: "#testimonials" },
   { label: "Locations", href: "#locations" },
   { label: "Contact", href: "#contact" },
-  { label: "Admin", href: "/admin" },
+  { label: "Admin", href: "/backoffice", isRoute: true },
 ];
 
 const Navbar = () => {
@@ -32,12 +33,21 @@ const Navbar = () => {
         <ul className="hidden md:flex items-center gap-8">
           {navLinks.map((link) => (
             <li key={link.href}>
-              <a
-                href={link.href}
-                className="text-cream/80 hover:text-gold transition-colors text-sm font-medium uppercase tracking-wider"
-              >
-                {link.label}
-              </a>
+              {link.isRoute ? (
+                <Link
+                  to={link.href}
+                  className="text-cream/80 hover:text-gold transition-colors text-sm font-medium uppercase tracking-wider"
+                >
+                  {link.label}
+                </Link>
+              ) : (
+                <a
+                  href={link.href}
+                  className="text-cream/80 hover:text-gold transition-colors text-sm font-medium uppercase tracking-wider"
+                >
+                  {link.label}
+                </a>
+              )}
             </li>
           ))}
         </ul>
@@ -92,13 +102,23 @@ const Navbar = () => {
           <ul className="flex flex-col gap-2 px-4 pt-4">
             {navLinks.map((link) => (
               <li key={link.href}>
-                <a
-                  href={link.href}
-                  onClick={() => setOpen(false)}
-                  className="block rounded-2xl border border-transparent bg-charcoal-light/40 px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-cream/80 transition-colors hover:border-gold/20 hover:text-gold"
-                >
-                  {link.label}
-                </a>
+                {link.isRoute ? (
+                  <Link
+                    to={link.href}
+                    onClick={() => setOpen(false)}
+                    className="block rounded-2xl border border-transparent bg-charcoal-light/40 px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-cream/80 transition-colors hover:border-gold/20 hover:text-gold"
+                  >
+                    {link.label}
+                  </Link>
+                ) : (
+                  <a
+                    href={link.href}
+                    onClick={() => setOpen(false)}
+                    className="block rounded-2xl border border-transparent bg-charcoal-light/40 px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-cream/80 transition-colors hover:border-gold/20 hover:text-gold"
+                  >
+                    {link.label}
+                  </a>
+                )}
               </li>
             ))}
             <li>

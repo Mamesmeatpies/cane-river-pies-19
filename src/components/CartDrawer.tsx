@@ -289,11 +289,14 @@ const CartDrawer = () => {
             <form onSubmit={(e) => handleSubmit(e, STRIPE_CHECKOUT_ENABLED ? "stripe" : "email")} className="space-y-4">
               <h3 className="font-serif text-lg font-bold text-foreground mb-2">Contact Info</h3>
               <div className="rounded-xl border border-border bg-muted/40 p-4">
-                <p className="text-sm font-semibold text-foreground">How should we send your order reply?</p>
+                <p className="text-sm font-semibold text-foreground">How would you like to place and receive your order?</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  Email is preferred, but we are happy to take the sale by phone too.
+                </p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   {[
-                    { value: "email" as PreferredContactMethod, label: "Email reply", detail: "We will send your order confirmation by email." },
-                    { value: "phone" as PreferredContactMethod, label: "Cell phone reply", detail: "Use your cell number instead of email for the order reply." },
+                    { value: "email" as PreferredContactMethod, label: "Email order (preferred)", detail: "We will send your order confirmation by email." },
+                    { value: "phone" as PreferredContactMethod, label: "Phone order", detail: "Use your cell number instead of email for the order reply." },
                   ].map((option) => (
                     <label
                       key={option.value}
@@ -402,7 +405,7 @@ const CartDrawer = () => {
                       className="w-full mt-2 flex items-center justify-center gap-2 border border-border py-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                     >
                       <Send size={15} />
-                      Send order request
+                      Send order by email or phone
                     </button>
                   </>
                 ) : (
@@ -413,7 +416,7 @@ const CartDrawer = () => {
                       className="w-full flex items-center justify-center gap-2 bg-cajun hover:bg-cajun-light text-primary-foreground py-3.5 rounded-full font-semibold transition-all hover:shadow-lg disabled:opacity-50"
                     >
                       <Send size={15} />
-                      Send order request
+                      Send order by email or phone
                     </button>
                     <a
                       href="tel:8003187135"
@@ -423,8 +426,9 @@ const CartDrawer = () => {
                       Call 800-318-7135
                     </a>
                     <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                      Orders are currently handled by email or cell phone for Houston, TX; Natchitoches, LA; Baton
-                      Rouge, LA; Little Rock, Arkansas; and surrounding areas.
+                      Orders can be placed by email or cell phone. Email is preferred, but we are glad to take phone
+                      orders for Houston, TX; Natchitoches, LA; Baton Rouge, LA; Little Rock, Arkansas; and
+                      surrounding areas.
                     </p>
                   </>
                 )}

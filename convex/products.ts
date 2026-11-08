@@ -1,25 +1,12 @@
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { getLegacyAdminAccess, verifyAdminAccess } from "./adminAccess";
 
 const MINI_PRODUCT_ID = "mini";
 const MINI_UNFRIED_PRODUCT_ID = "mini-unfried";
 const MINI_PRICE_PER_DOZEN = 15;
 
-const getAdminAccess = (adminKey: string) => {
-  const configuredKey = process.env.ADMIN_PORTAL_KEY;
-
-  if (!configuredKey) {
-    return "missing";
-  }
-
-  if (adminKey !== configuredKey) {
-    return "denied";
-  }
-
-  return "granted";
-};
-
-const productFields = {
+export const productFields = {
   productId: v.string(),
   name: v.string(),
   sku: v.string(),
@@ -124,7 +111,7 @@ export const listForAdmin = query({
     adminKey: v.string(),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const access = getLegacyAdminAccess(args.adminKey);
 
     if (access !== "granted") {
       return {
@@ -179,11 +166,12 @@ export const seedDefaultsInternal = internalMutation({
 
 export const createForAdmin = mutation({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
     product: v.object(productFields),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
@@ -217,12 +205,13 @@ export const createForAdmin = mutation({
 
 export const updateForAdmin = mutation({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
     id: v.id("products"),
     product: v.object(productFields),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
@@ -243,10 +232,11 @@ export const updateForAdmin = mutation({
 
 export const seedDefaultProducts = mutation({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
