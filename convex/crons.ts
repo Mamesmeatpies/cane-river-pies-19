@@ -11,6 +11,13 @@ crons.cron(
   { mode: "social" }
 );
 
+crons.interval(
+  "notify-overdue-orders",
+  { hours: 1 },
+  internal.orderAlerts.notifyOverdueOrders,
+  {}
+);
+
 // Friday 20:00 UTC. This is 3:00 PM during CDT and 2:00 PM during CST.
 crons.cron(
   "marketing-friday-weekly-notes-pack",

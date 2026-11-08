@@ -1,9 +1,9 @@
-import { mutation } from "./_generated/server";
+import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
-export const subscribe = mutation({
+export const subscribeInternal = internalMutation({
   args: {
     name: v.optional(v.string()),
     email: v.string(),

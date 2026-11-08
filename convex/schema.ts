@@ -154,8 +154,6 @@ export default defineSchema({
       v.union(
         v.literal("new"),
         v.literal("confirmed"),
-        v.literal("in_kitchen"),
-        v.literal("ready"),
         v.literal("completed"),
         v.literal("canceled")
       )
@@ -166,6 +164,8 @@ export default defineSchema({
     neededBy: v.optional(v.string()),
     assignedTo: v.optional(v.string()),
     internalNotes: v.optional(v.string()),
+    dueAt: v.optional(v.number()),
+    overdueNoticeSentAt: v.optional(v.number()),
     lastFulfillmentUpdateAt: v.optional(v.number()),
     items: v.array(
       v.object({
@@ -185,6 +185,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_createdAt", ["createdAt"])
+    .index("by_dueAt", ["dueAt"])
+    .index("by_fulfillmentStatus_and_dueAt", ["fulfillmentStatus", "dueAt"])
     .index("by_fulfillmentStatus", ["fulfillmentStatus"]),
   products: defineTable({
     productId: v.string(),

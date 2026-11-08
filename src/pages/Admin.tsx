@@ -1,18 +1,6 @@
-import {
-  ChangeEvent,
-  Component,
-  DragEvent,
-  ErrorInfo,
-  FormEvent,
-  ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthKitProvider, useAuth } from "@workos-inc/authkit-react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation } from "convex/react";
 import {
   ArrowLeft,
   AlertTriangle,
@@ -40,6 +28,7 @@ import {
   Truck,
   Upload,
   Users,
+  X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../../convex/_generated/api";
@@ -77,11 +66,13 @@ type Order = {
   notes?: string;
   paymentMethod: "stripe" | "email";
   status: "checkout_started" | "submitted";
-  fulfillmentStatus?: "new" | "confirmed" | "in_kitchen" | "ready" | "completed" | "canceled";
+  fulfillmentStatus?: "new" | "confirmed" | "completed" | "canceled";
   fulfillmentMethod?: "pickup" | "delivery" | "event" | "unknown";
   neededBy?: string;
   assignedTo?: string;
   internalNotes?: string;
+  dueAt?: number;
+  overdueNoticeSentAt?: number;
   lastFulfillmentUpdateAt?: number;
   items: Array<{
     productId: string;
@@ -140,6 +131,8 @@ type InboxItem =
       neededBy?: string;
       assignedTo?: string;
       internalNotes?: string;
+      dueAt?: number;
+      overdueNoticeSentAt?: number;
       lastFulfillmentUpdateAt?: number;
       items: Order["items"];
       subtotal?: number;
@@ -390,9 +383,6 @@ type AnalyticsSummary = {
 
 const workosClientId = import.meta.env.VITE_WORKOS_CLIENT_ID as string | undefined;
 const workosApiHostname = import.meta.env.VITE_WORKOS_API_HOSTNAME as string | undefined;
-const ADMIN_KEY_STORAGE = "mames-admin-key";
-const ADMIN_EMAIL_STORAGE = "mames-admin-email";
-const ADMIN_USERNAME = "mamesmeatpies@gmail.com";
 const adminNavItems: Array<{ id: AdminPage; label: string; icon: typeof LayoutDashboard }> = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "orders", label: "Orders", icon: PackageCheck },
@@ -450,7 +440,8 @@ const marketingAssetPreviewMap: Record<string, string> = {
   "src/assets/mame-portrait-2026 2.jpg": new URL("../assets/mame-portrait-2026 2.jpg", import.meta.url).href,
 };
 const marketingOutputStatusOptions: MarketingOutputStatus[] = ["draft", "approved", "scheduled", "posted"];
-const fulfillmentStatusOptions: FulfillmentStatus[] = ["new", "confirmed", "in_kitchen", "ready", "completed", "canceled"];
+const fulfillmentStatusOptions: FulfillmentStatus[] = ["new", "confirmed", "completed", "canceled"];
+const fulfillmentProgression: FulfillmentStatus[] = ["new", "confirmed", "completed"];
 const fulfillmentMethodOptions: FulfillmentMethod[] = ["pickup", "delivery", "event", "unknown"];
 const emptyFulfillmentForm: FulfillmentForm = {
   fulfillmentStatus: "new",
@@ -493,6 +484,13 @@ const formatDate = (timestamp: number) =>
     dateStyle: "medium",
     timeStyle: "short",
   }).format(timestamp);
+
+const formatDateTimeLocal = (timestamp: number) => {
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat("en-US", {
@@ -570,14 +568,6 @@ const getFulfillmentStatusTone = (status: FulfillmentStatus) => {
     return "bg-green-100 text-green-800";
   }
 
-  if (status === "ready") {
-    return "bg-emerald-100 text-emerald-800";
-  }
-
-  if (status === "in_kitchen") {
-    return "bg-amber-100 text-amber-900";
-  }
-
   if (status === "canceled") {
     return "bg-slate-200 text-slate-700";
   }
@@ -596,14 +586,6 @@ const getFulfillmentStatusDescription = (status: FulfillmentStatus) => {
 
   if (status === "confirmed") {
     return "Confirmed with the customer and scheduled.";
-  }
-
-  if (status === "in_kitchen") {
-    return "Actively being prepared.";
-  }
-
-  if (status === "ready") {
-    return "Ready for pickup, delivery, or event handoff.";
   }
 
   if (status === "completed") {
@@ -806,24 +788,6 @@ const downloadCsv = (filename: string, rows: Array<Record<string, string | numbe
   URL.revokeObjectURL(url);
 };
 
-const getStoredAdminKey = () => {
-  if (typeof window === "undefined") {
-    return "";
-  }
-
-  return window.localStorage.getItem(ADMIN_KEY_STORAGE) ?? "";
-};
-
-const getStoredAdminEmail = () => {
-  if (typeof window === "undefined") {
-    return "";
-  }
-
-  return window.localStorage.getItem(ADMIN_EMAIL_STORAGE) ?? "";
-};
-
-const isConfiguredAdminEmail = (value: string) => value.trim().toLowerCase() === ADMIN_USERNAME;
-
 const AdminConfigurationMissing = () => (
   <main className="min-h-screen bg-background text-foreground">
     <header className="border-b border-border bg-card">
@@ -846,9 +810,8 @@ const AdminConfigurationMissing = () => (
         <h2 className="font-serif text-2xl font-bold">WorkOS is not configured</h2>
         <p className="text-sm leading-relaxed text-muted-foreground">
           Add <span className="font-semibold">VITE_WORKOS_CLIENT_ID</span> in Vercel, then add{" "}
-          <span className="font-semibold">WORKOS_CLIENT_ID</span>,{" "}
-          <span className="font-semibold">WORKOS_API_KEY</span>, and{" "}
-          <span className="font-semibold">WORKOS_ADMIN_EMAILS</span> in Convex.
+          <span className="font-semibold">WORKOS_CLIENT_ID</span> and{" "}
+          <span className="font-semibold">BACKOFFICE_WORKOS_ADMIN_USER_IDS</span> in Convex.
         </p>
       </div>
     </section>
@@ -862,7 +825,6 @@ type AdminPortalAuthProps = {
   signOut: (options?: { returnTo?: string }) => Promise<void> | void;
   user:
     | {
-        id?: string | null;
         email?: string | null;
       }
     | null;
@@ -871,9 +833,8 @@ type AdminPortalAuthProps = {
 const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user }: AdminPortalAuthProps) => {
   const getInboxForAdmin = useAction(api.admin.getInboxForAdmin);
   const createProduct = useMutation(api.products.createForAdmin);
-  const seedDefaultProducts = useMutation(api.products.seedDefaultsForAdmin);
   const updateProduct = useMutation(api.products.updateForAdmin);
-  const updateOrderFulfillment = useMutation(api.orders.updateFulfillmentForAdmin);
+  const updateOrderFulfillment = useAction(api.orders.updateFulfillmentForAdmin);
   const createMarketingDraft = useMutation(api.marketingDrafts.createForAdmin);
   const generateMarketingDraftUploadUrl = useMutation(api.marketingDrafts.generateUploadUrlForAdmin);
   const updateMarketingDraft = useMutation(api.marketingDrafts.updateForAdmin);
@@ -885,10 +846,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const [adminResult, setAdminResult] = useState<AdminInboxResult | null>(null);
   const [inboxLoading, setInboxLoading] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
-  const [fallbackEmail, setFallbackEmail] = useState(getStoredAdminEmail);
-  const [fallbackInput, setFallbackInput] = useState(getStoredAdminKey);
-  const [fallbackKey, setFallbackKey] = useState(getStoredAdminKey);
-  const [fallbackError, setFallbackError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [promoSearch, setPromoSearch] = useState("");
@@ -926,94 +883,87 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const [marketingGenerationLoading, setMarketingGenerationLoading] = useState(false);
   const marketingAssetInputRef = useRef<HTMLInputElement | null>(null);
   const marketingReviewAssetInputRef = useRef<HTMLInputElement | null>(null);
+  const fulfillmentBoardRef = useRef<HTMLDivElement | null>(null);
 
-  const passwordContactResult = useQuery(
-    api.contactMessages.listForAdmin,
-    fallbackKey ? { adminKey: fallbackKey, limit: 1000 } : "skip"
-  );
-  const passwordDirectResult = useQuery(
-    api.directMessages.listForAdmin,
-    fallbackKey ? { adminKey: fallbackKey, limit: 1000 } : "skip"
-  );
-  const passwordOrderResult = useQuery(api.orders.listForAdmin, fallbackKey ? { adminKey: fallbackKey, limit: 1000 } : "skip");
-  const productResult = useQuery(api.products.listForAdmin, fallbackKey ? { adminKey: fallbackKey } : "skip");
-  const marketingDraftResult = useQuery(
-    api.marketingDrafts.listForAdmin,
-    fallbackKey ? { adminKey: fallbackKey, limit: 250 } : "skip"
-  );
-  const marketingOutputResult = useQuery(
-    api.marketingOutputs.listForAdmin,
-    fallbackKey ? { adminKey: fallbackKey, limit: 250 } : "skip"
-  );
-  const marketingPackResult = useQuery(
-    api.marketingGenerator.listGeneratedPacksForAdmin,
-    fallbackKey ? { adminKey: fallbackKey, limit: 20 } : "skip"
-  );
-  const passwordAnalyticsResult = useQuery(
-    api.analytics.summaryForAdmin,
-    fallbackKey ? { adminKey: fallbackKey } : "skip"
-  );
-
-  const passwordAccess =
-    passwordContactResult?.access ??
-    passwordDirectResult?.access ??
-    passwordOrderResult?.access ??
-    productResult?.access ??
-    marketingDraftResult?.access ??
-    marketingOutputResult?.access ??
-    marketingPackResult?.access ??
-    passwordAnalyticsResult?.access;
-  const access = adminResult?.access ?? passwordAccess;
-  const isLoading =
-    authLoading ||
-    inboxLoading ||
-    Boolean(
-      fallbackKey && (!passwordContactResult || !passwordDirectResult || !passwordOrderResult || !productResult || !passwordAnalyticsResult)
-    );
+  const access = adminResult?.access ?? null;
+  const isLoading = authLoading || inboxLoading;
   const isUnlocked = access === "granted";
-  const isUsingPassword = Boolean(fallbackKey);
-  const showPasswordFallback = !isUsingPassword && (!isUnlocked || Boolean(inboxError));
 
-  useEffect(() => {
-    if (!fallbackKey || productResult?.access !== "granted" || (productResult.products?.length ?? 0) > 0) {
-      return;
-    }
-
-    void seedDefaultProducts({ adminKey: fallbackKey }).catch(() => undefined);
-  }, [fallbackKey, productResult?.access, productResult?.products, seedDefaultProducts]);
-
-  const loadInbox = useCallback(async () => {
+  const getAdminAccessToken = useCallback(async () => {
     if (!user) {
+      throw new Error("Sign in with an authorized WorkOS account to continue.");
+    }
+
+    const accessToken = await getAccessToken();
+
+    if (!accessToken) {
+      throw new Error("Could not verify your WorkOS session. Please sign in again.");
+    }
+
+    return accessToken;
+  }, [getAccessToken, user]);
+
+  const loadInbox = useCallback(async (options?: { silent?: boolean }) => {
+    if (!user) {
+      setAdminResult(null);
       return;
     }
 
-    setInboxLoading(true);
-    setInboxError(null);
+    if (!options?.silent) {
+      setInboxLoading(true);
+      setInboxError(null);
+    }
 
     try {
-      const accessToken = await getAccessToken();
+      const accessToken = await getAdminAccessToken();
       const result = await getInboxForAdmin({ accessToken, limit: 1000 });
       setAdminResult(result as AdminInboxResult);
     } catch {
-      setInboxError("Could not load the admin inbox. Please sign in again.");
+      if (!options?.silent) {
+        setInboxError("Could not load the admin inbox. Please sign in again.");
+      }
     } finally {
-      setInboxLoading(false);
+      if (!options?.silent) {
+        setInboxLoading(false);
+      }
     }
-  }, [getAccessToken, getInboxForAdmin, user]);
+  }, [getAdminAccessToken, getInboxForAdmin, user]);
 
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
 
   useEffect(() => {
-    const productRows = isUsingPassword ? productResult?.products : adminResult?.products;
+    if (!user) {
+      return;
+    }
+
+    const refreshInbox = () => {
+      if (document.visibilityState === "visible") {
+        void loadInbox({ silent: true });
+      }
+    };
+    const refreshInterval = window.setInterval(refreshInbox, 15_000);
+
+    window.addEventListener("focus", refreshInbox);
+    document.addEventListener("visibilitychange", refreshInbox);
+
+    return () => {
+      window.clearInterval(refreshInterval);
+      window.removeEventListener("focus", refreshInbox);
+      document.removeEventListener("visibilitychange", refreshInbox);
+    };
+  }, [loadInbox, user]);
+
+  useEffect(() => {
+    const productRows = adminResult?.products;
     const selectedProduct = productRows?.find((product: AdminProduct) => product._id === selectedProductId);
 
     setProductForm(selectedProduct ?? emptyProductForm);
-  }, [adminResult?.products, isUsingPassword, productResult?.products, selectedProductId]);
+  }, [adminResult?.products, selectedProductId]);
 
   useEffect(() => {
-    const draftRows = ((isUsingPassword ? marketingDraftResult?.drafts : adminResult?.marketingDrafts) ?? []) as MarketingDraft[];
+    const draftRows = (adminResult?.marketingDrafts ?? []) as MarketingDraft[];
     const selectedDraft = draftRows.find((draft) => draft._id === selectedMarketingDraftId);
 
     if (selectedDraft) {
@@ -1035,10 +985,10 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     }
 
     setMarketingDraftForm(emptyMarketingDraftForm);
-  }, [adminResult?.marketingDrafts, isUsingPassword, marketingDraftResult?.drafts, selectedMarketingDraftId]);
+  }, [adminResult?.marketingDrafts, selectedMarketingDraftId]);
 
   useEffect(() => {
-    const outputRows = ((isUsingPassword ? marketingOutputResult?.outputs : adminResult?.marketingOutputs) ?? []) as MarketingOutput[];
+    const outputRows = (adminResult?.marketingOutputs ?? []) as MarketingOutput[];
     const selectedOutput = outputRows.find((output) => output._id === selectedMarketingOutputId);
 
     if (selectedOutput) {
@@ -1057,10 +1007,10 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     }
 
     setMarketingOutputForm(emptyMarketingOutputForm);
-  }, [adminResult?.marketingOutputs, isUsingPassword, marketingOutputResult?.outputs, selectedMarketingOutputId]);
+  }, [adminResult?.marketingOutputs, selectedMarketingOutputId]);
 
   useEffect(() => {
-    const outputRows = ((isUsingPassword ? marketingOutputResult?.outputs : adminResult?.marketingOutputs) ?? []) as MarketingOutput[];
+    const outputRows = (adminResult?.marketingOutputs ?? []) as MarketingOutput[];
 
     if (!shouldAutoSelectLatestOutput || outputRows.length === 0) {
       return;
@@ -1068,27 +1018,12 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
     setSelectedMarketingOutputId(outputRows[0]?._id ?? null);
     setShouldAutoSelectLatestOutput(false);
-  }, [adminResult?.marketingOutputs, isUsingPassword, marketingOutputResult?.outputs, shouldAutoSelectLatestOutput]);
-
-  useEffect(() => {
-    if (!isUsingPassword || passwordAccess !== "denied") {
-      return;
-    }
-
-    window.localStorage.removeItem(ADMIN_KEY_STORAGE);
-    setFallbackInput("");
-    setFallbackKey("");
-    setSelectedId(null);
-    setSelectedProductId(null);
-    setSelectedMarketingDraftId(null);
-    setSelectedMarketingOutputId(null);
-    setProductNotice("Enter the current admin password to view inventory levels.");
-  }, [isUsingPassword, passwordAccess]);
+  }, [adminResult?.marketingOutputs, shouldAutoSelectLatestOutput]);
 
   const inboxItems = useMemo<InboxItem[]>(() => {
-    const contactMessages = isUsingPassword ? passwordContactResult?.messages : adminResult?.messages;
-    const directMessages = isUsingPassword ? passwordDirectResult?.directMessages : adminResult?.directMessages;
-    const orderInquiries = isUsingPassword ? passwordOrderResult?.orders : adminResult?.orders;
+    const contactMessages = adminResult?.messages;
+    const directMessages = adminResult?.directMessages;
+    const orderInquiries = adminResult?.orders;
 
     const messages =
       contactMessages?.map((message: ContactMessage) => ({
@@ -1135,6 +1070,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
         neededBy: order.neededBy,
         assignedTo: order.assignedTo,
         internalNotes: order.internalNotes,
+        dueAt: order.dueAt,
+        overdueNoticeSentAt: order.overdueNoticeSentAt,
         lastFulfillmentUpdateAt: order.lastFulfillmentUpdateAt,
         items: order.items,
         subtotal: order.subtotal,
@@ -1150,10 +1087,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     adminResult?.directMessages,
     adminResult?.messages,
     adminResult?.orders,
-    isUsingPassword,
-    passwordContactResult?.messages,
-    passwordDirectResult?.directMessages,
-    passwordOrderResult?.orders,
   ]);
 
   const visibleItems = useMemo(() => {
@@ -1350,17 +1283,13 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
   const selectedCustomer = visibleCustomerProfiles.find((profile) => profile.key === selectedCustomerKey) ?? null;
 
-  const contactMessageCount = (isUsingPassword ? passwordContactResult?.messages.length : adminResult?.messages.length) ?? 0;
-  const directMessageCount =
-    (isUsingPassword ? passwordDirectResult?.directMessages.length : adminResult?.directMessages.length) ?? 0;
+  const contactMessageCount = adminResult?.messages.length ?? 0;
+  const directMessageCount = adminResult?.directMessages.length ?? 0;
   const messageCount = contactMessageCount + directMessageCount;
-  const orderCount = (isUsingPassword ? passwordOrderResult?.orders.length : adminResult?.orders.length) ?? 0;
+  const orderCount = adminResult?.orders.length ?? 0;
   const contactCount = customerContacts.length;
   const orderItems = inboxItems.filter((item): item is Extract<InboxItem, { type: "order" }> => item.type === "order");
-  const adminProductRows = useMemo(
-    () => ((isUsingPassword ? productResult?.products : adminResult?.products) ?? []) as AdminProduct[],
-    [adminResult?.products, isUsingPassword, productResult?.products]
-  );
+  const adminProductRows = useMemo(() => (adminResult?.products ?? []) as AdminProduct[], [adminResult?.products]);
   const promoUsageRows = useMemo<PromoUsageRow[]>(() => {
     const orderCountsByCustomer = new Map<string, number>();
 
@@ -1541,17 +1470,33 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     [orderItems]
   );
   const selectedFulfillmentOrder =
-    fulfillmentOrders.find((order) => order.id === selectedFulfillmentOrderId) ?? fulfillmentOrders[0] ?? null;
+    fulfillmentOrders.find((order) => order.id === selectedFulfillmentOrderId) ?? null;
+  const selectedFulfillmentStatus = selectedFulfillmentOrder
+    ? getOrderFulfillmentStatus(selectedFulfillmentOrder)
+    : null;
+  const selectedFulfillmentProgressIndex = selectedFulfillmentStatus
+    ? fulfillmentProgression.indexOf(selectedFulfillmentStatus)
+    : -1;
+  const selectedFulfillmentNextStatus =
+    selectedFulfillmentProgressIndex >= 0 && selectedFulfillmentProgressIndex < fulfillmentProgression.length - 1
+      ? fulfillmentProgression[selectedFulfillmentProgressIndex + 1]
+      : null;
   const fulfillmentDueSoon = fulfillmentOrders.filter((order) => {
-    if (!order.neededBy) {
+    const dueAt = order.dueAt ?? (order.neededBy ? Date.parse(order.neededBy) : Number.NaN);
+
+    if (!Number.isFinite(dueAt)) {
       return false;
     }
 
-    const dueAt = Date.parse(order.neededBy);
-    return Number.isFinite(dueAt) && dueAt <= Date.now() + 48 * 60 * 60 * 1000 && getOrderFulfillmentStatus(order) !== "completed";
+    const status = getOrderFulfillmentStatus(order);
+    return dueAt >= Date.now() && dueAt <= Date.now() + 48 * 60 * 60 * 1000 && status !== "completed" && status !== "canceled";
   }).length;
-  const fulfillmentReadyCount = fulfillmentOrders.filter((order) => getOrderFulfillmentStatus(order) === "ready").length;
-  const fulfillmentInKitchenCount = fulfillmentOrders.filter((order) => getOrderFulfillmentStatus(order) === "in_kitchen").length;
+  const fulfillmentOverdueCount = fulfillmentOrders.filter((order) => {
+    const status = getOrderFulfillmentStatus(order);
+    const dueAt = order.dueAt ?? (order.neededBy ? Date.parse(order.neededBy) : Number.NaN);
+
+    return Number.isFinite(dueAt) && dueAt < Date.now() && status !== "completed" && status !== "canceled";
+  }).length;
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
   const todayOrderItems = orderItems.filter((item) => item.createdAt >= todayStart.getTime());
@@ -1562,78 +1507,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     (product) => product.status === "low_stock" || product.stock <= (product.inventoryThreshold ?? 10)
   );
   const lowStockAlerts = lowStockProducts.length;
-  const marketingDraftRows = useMemo(
-    () => ((isUsingPassword ? marketingDraftResult?.drafts : adminResult?.marketingDrafts) ?? []) as MarketingDraft[],
-    [adminResult?.marketingDrafts, isUsingPassword, marketingDraftResult?.drafts]
-  );
-  const visibleProducts = useMemo(() => {
-    const normalizedSearch = search.trim().toLowerCase();
-
-    if (!normalizedSearch) {
-      return adminProductRows;
-    }
-
-    return adminProductRows.filter((product) =>
-      [product.name, product.sku, product.status].some((value) => value.toLowerCase().includes(normalizedSearch))
-    );
-  }, [adminProductRows, search]);
-  const selectedProduct = adminProductRows.find((product) => product._id === selectedProductId);
-  const selectedMarketingDraft = marketingDraftRows.find((draft) => draft._id === selectedMarketingDraftId);
-  const marketingCounts = useMemo(
-    () => ({
-      total: marketingDraftRows.length,
-      weeklyNotes: marketingDraftRows.filter((draft) => draft.type === "weekly-update").length,
-      readyToReview: marketingDraftRows.filter((draft) => draft.approvalStatus === "ready").length,
-      scheduled: marketingDraftRows.filter((draft) => draft.approvalStatus === "scheduled").length,
-    }),
-    [marketingDraftRows]
-  );
-  const draftGeneratorSource = useMemo(
-    () =>
-      marketingDraftRows
-        .filter((draft) => draft.approvalStatus !== "draft")
-        .sort((a, b) => {
-          const priorityDelta = getPriorityWeight(b.priority) - getPriorityWeight(a.priority);
-          if (priorityDelta !== 0) {
-            return priorityDelta;
-          }
-
-          return b.updatedAt - a.updatedAt;
-        }),
-    [marketingDraftRows]
-  );
-  const generatedSocialDrafts = useMemo<GeneratedSocialDraft[]>(
-    () =>
-      draftGeneratorSource
-        .filter((draft) => draft.type !== "weekly-update")
-        .slice(0, 3)
-        .map((draft) => ({
-          sourceId: draft._id,
-          title: draft.title,
-          channelLabel: draft.channels.slice(0, 2).join(" / ") || "Social",
-          caption: buildSocialCaption(draft),
-          shortPost: buildShortPost(draft),
-          hashtags: buildHashtags(draft),
-          assetHint:
-            (draft.assetLinks && draft.assetLinks.length > 0) || (draft.assetUploads && draft.assetUploads.length > 0)
-              ? "Use the linked asset first, then pull from the full photo library to round out the promotion."
-              : "Use all available photos in the library and match the strongest product, tray, hero, or Mame image to the post.",
-        })),
-    [draftGeneratorSource]
-  );
-  const generatedWeeklyNote = useMemo(() => buildWeeklyNote(draftGeneratorSource.slice(0, 4)), [draftGeneratorSource]);
-  const savedMarketingPacks = useMemo(
-    () =>
-      ((isUsingPassword ? marketingPackResult?.packs : adminResult?.marketingGeneratedPacks) ?? []) as SavedMarketingPack[],
-    [adminResult?.marketingGeneratedPacks, isUsingPassword, marketingPackResult?.packs]
-  );
-  const marketingOutputs = useMemo(
-    () => ((isUsingPassword ? marketingOutputResult?.outputs : adminResult?.marketingOutputs) ?? []) as MarketingOutput[],
-    [adminResult?.marketingOutputs, isUsingPassword, marketingOutputResult?.outputs]
-  );
-  const displayedSocialDrafts = marketingGeneration?.socialDrafts ?? generatedSocialDrafts;
-  const displayedWeeklyNote = marketingGeneration?.weeklyNote ?? generatedWeeklyNote;
-  const generationProviderLabel = marketingGeneration?.provider ?? "preview";
+  const marketingDraftRows = useMemo(() => (adminResult?.marketingDrafts ?? []) as MarketingDraft[], [adminResult?.marketingDrafts]);
+  const marketingOutputs = useMemo(() => (adminResult?.marketingOutputs ?? []) as MarketingOutput[], [adminResult?.marketingOutputs]);
   const selectedMarketingOutput = marketingOutputs.find((output) => output._id === selectedMarketingOutputId) ?? null;
   const selectedMarketingOutputSourceDraft = useMemo(() => {
     if (!selectedMarketingOutput) {
@@ -1692,6 +1567,69 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     () => marketingOutputForm.selectedAssets.filter((asset) => !selectedMarketingAssetChoiceMap.has(asset)),
     [marketingOutputForm.selectedAssets, selectedMarketingAssetChoiceMap]
   );
+  const visibleProducts = useMemo(() => {
+    const normalizedSearch = search.trim().toLowerCase();
+
+    if (!normalizedSearch) {
+      return adminProductRows;
+    }
+
+    return adminProductRows.filter((product) =>
+      [product.name, product.sku, product.status].some((value) => value.toLowerCase().includes(normalizedSearch))
+    );
+  }, [adminProductRows, search]);
+  const selectedProduct = adminProductRows.find((product) => product._id === selectedProductId);
+  const selectedMarketingDraft = marketingDraftRows.find((draft) => draft._id === selectedMarketingDraftId);
+  const marketingCounts = useMemo(
+    () => ({
+      total: marketingDraftRows.length,
+      weeklyNotes: marketingDraftRows.filter((draft) => draft.type === "weekly-update").length,
+      readyToReview: marketingDraftRows.filter((draft) => draft.approvalStatus === "ready").length,
+      scheduled: marketingDraftRows.filter((draft) => draft.approvalStatus === "scheduled").length,
+    }),
+    [marketingDraftRows]
+  );
+  const draftGeneratorSource = useMemo(
+    () =>
+      marketingDraftRows
+        .filter((draft) => draft.approvalStatus !== "draft")
+        .sort((a, b) => {
+          const priorityDelta = getPriorityWeight(b.priority) - getPriorityWeight(a.priority);
+          if (priorityDelta !== 0) {
+            return priorityDelta;
+          }
+
+          return b.updatedAt - a.updatedAt;
+        }),
+    [marketingDraftRows]
+  );
+  const generatedSocialDrafts = useMemo<GeneratedSocialDraft[]>(
+    () =>
+      draftGeneratorSource
+        .filter((draft) => draft.type !== "weekly-update")
+        .slice(0, 3)
+        .map((draft) => ({
+          sourceId: draft._id,
+          title: draft.title,
+          channelLabel: draft.channels.slice(0, 2).join(" / ") || "Social",
+          caption: buildSocialCaption(draft),
+          shortPost: buildShortPost(draft),
+          hashtags: buildHashtags(draft),
+          assetHint:
+            (draft.assetLinks && draft.assetLinks.length > 0) || (draft.assetUploads && draft.assetUploads.length > 0)
+              ? "Use the linked asset first, then pull from the full photo library to round out the promotion."
+              : "Use all available photos in the library and match the strongest product, tray, hero, or Mame image to the post.",
+        })),
+    [draftGeneratorSource]
+  );
+  const generatedWeeklyNote = useMemo(() => buildWeeklyNote(draftGeneratorSource.slice(0, 4)), [draftGeneratorSource]);
+  const savedMarketingPacks = useMemo(
+    () => (adminResult?.marketingGeneratedPacks ?? []) as SavedMarketingPack[],
+    [adminResult?.marketingGeneratedPacks]
+  );
+  const displayedSocialDrafts = marketingGeneration?.socialDrafts ?? generatedSocialDrafts;
+  const displayedWeeklyNote = marketingGeneration?.weeklyNote ?? generatedWeeklyNote;
+  const generationProviderLabel = marketingGeneration?.provider ?? "preview";
   const dashboardAlerts = [
     {
       title: "Low inventory: Meat Pies",
@@ -1785,8 +1723,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     }));
   }, [orderItems, salesRange]);
   const latestActivityAt = inboxItems[0]?.createdAt;
-  const currentUserLabel = user?.email ?? (isUsingPassword ? "Password access" : "Not signed in");
-  const analyticsSummary = (isUsingPassword ? passwordAnalyticsResult?.summary : adminResult?.analytics) ?? null;
+  const currentUserLabel = user?.email ?? "Not signed in";
+  const analyticsSummary = adminResult?.analytics ?? null;
   const maxAnalyticsTrend = Math.max(...(analyticsSummary?.sevenDayTrend.map((bucket) => bucket.visits) ?? [0]), 1);
 
   useEffect(() => {
@@ -1798,11 +1736,33 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setFulfillmentForm({
       fulfillmentStatus: getOrderFulfillmentStatus(selectedFulfillmentOrder),
       fulfillmentMethod: getOrderFulfillmentMethod(selectedFulfillmentOrder),
-      neededBy: selectedFulfillmentOrder.neededBy ?? "",
+      neededBy: selectedFulfillmentOrder.neededBy ?? (selectedFulfillmentOrder.dueAt ? formatDateTimeLocal(selectedFulfillmentOrder.dueAt) : ""),
       assignedTo: selectedFulfillmentOrder.assignedTo ?? "",
       internalNotes: selectedFulfillmentOrder.internalNotes ?? "",
     });
   }, [selectedFulfillmentOrder]);
+
+  useEffect(() => {
+    if (!selectedFulfillmentOrderId) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSelectedFulfillmentOrderId(null);
+        setFulfillmentNotice(null);
+      }
+    };
+
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [selectedFulfillmentOrderId]);
 
   const handleDownloadContacts = (contacts: CustomerContact[]) => {
     downloadCsv(
@@ -1886,14 +1846,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     }));
   };
 
-  const handleFulfillmentSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const saveFulfillmentPlan = async (statusOverride?: FulfillmentStatus) => {
     setFulfillmentNotice(null);
-
-    if (!fallbackKey) {
-      setFulfillmentNotice("Unlock with the admin password before updating fulfillment.");
-      return;
-    }
 
     if (!selectedFulfillmentOrder?.id) {
       setFulfillmentNotice("Select an order to update.");
@@ -1903,19 +1857,61 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setFulfillmentSaving(true);
 
     try {
+      const nextStatus = statusOverride ?? fulfillmentForm.fulfillmentStatus;
+      const accessToken = await getAdminAccessToken();
       const result = await updateOrderFulfillment({
-        adminKey: fallbackKey,
+        accessToken,
         id: selectedFulfillmentOrder.id as Id<"orders">,
-        fulfillmentStatus: fulfillmentForm.fulfillmentStatus,
+        fulfillmentStatus: nextStatus,
         fulfillmentMethod: fulfillmentForm.fulfillmentMethod,
         neededBy: fulfillmentForm.neededBy.trim() || undefined,
         assignedTo: fulfillmentForm.assignedTo.trim() || undefined,
         internalNotes: fulfillmentForm.internalNotes.trim() || undefined,
       });
 
-      setFulfillmentNotice(
-        result.access === "granted" ? "Fulfillment plan updated." : "That admin password did not match."
-      );
+      if (result.access === "granted") {
+        const updatedAt = Date.now();
+
+        setFulfillmentForm((current) => ({ ...current, fulfillmentStatus: nextStatus }));
+        setAdminResult((current) =>
+          current
+            ? {
+                ...current,
+                orders: current.orders.map((order) =>
+                  order._id === selectedFulfillmentOrder.id
+                    ? {
+                        ...order,
+                        fulfillmentStatus: nextStatus,
+                        fulfillmentMethod: fulfillmentForm.fulfillmentMethod,
+                        neededBy: fulfillmentForm.neededBy.trim() || undefined,
+                        assignedTo: fulfillmentForm.assignedTo.trim() || undefined,
+                        internalNotes: fulfillmentForm.internalNotes.trim() || undefined,
+                        lastFulfillmentUpdateAt: updatedAt,
+                      }
+                    : order
+                ),
+              }
+            : current
+        );
+        setFulfillmentNotice(nextStatus === "completed" ? "Order completed." : "Fulfillment plan updated.");
+
+        if (nextStatus !== getOrderFulfillmentStatus(selectedFulfillmentOrder)) {
+          setSelectedFulfillmentOrderId(null);
+          window.requestAnimationFrame(() => {
+            const destination = fulfillmentBoardRef.current?.querySelector<HTMLElement>(
+              `[data-fulfillment-status="${nextStatus}"]`
+            );
+
+            if (destination && fulfillmentBoardRef.current) {
+              fulfillmentBoardRef.current.scrollTo({ left: destination.offsetLeft, behavior: "smooth" });
+            }
+          });
+        }
+
+        await loadInbox();
+      } else {
+        setFulfillmentNotice("Your WorkOS account is not allowed to update fulfillment.");
+      }
     } catch (error) {
       setFulfillmentNotice(error instanceof Error ? error.message : "Fulfillment details could not be saved.");
     } finally {
@@ -1923,14 +1919,14 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     }
   };
 
+  const handleFulfillmentSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await saveFulfillmentPlan();
+  };
+
   const handleProductSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setProductNotice(null);
-
-    if (!fallbackKey) {
-      setProductNotice("Unlock with the admin password before saving products.");
-      return;
-    }
 
     const productPayload = {
       productId: productForm.productId.trim(),
@@ -1956,22 +1952,31 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setProductSaving(true);
 
     try {
+      const accessToken = await getAdminAccessToken();
       if (selectedProduct?._id) {
         const result = await updateProduct({
-          adminKey: fallbackKey,
+          accessToken,
           id: selectedProduct._id,
           product: productPayload,
         });
-        setProductNotice(result.access === "granted" ? "Product updated." : "That admin password did not match.");
+        if (result.access === "granted") {
+          setProductNotice("Product updated.");
+          await loadInbox();
+        } else {
+          setProductNotice("Your WorkOS account is not allowed to update products.");
+        }
       } else {
         const result = await createProduct({
-          adminKey: fallbackKey,
+          accessToken,
           product: productPayload,
         });
-        setProductNotice(result.access === "granted" ? "Product added." : "That admin password did not match.");
         if (result.access === "granted") {
+          setProductNotice("Product added.");
           setSelectedProductId(null);
           setProductForm(emptyProductForm);
+          await loadInbox();
+        } else {
+          setProductNotice("Your WorkOS account is not allowed to add products.");
         }
       }
     } catch (error) {
@@ -2016,10 +2021,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
   const uploadFilesToMarketingStorage = useCallback(
     async (files: FileList | File[]) => {
-      if (!fallbackKey) {
-        throw new Error("Unlock with the admin password before uploading photos.");
-      }
-
       const imageFiles = Array.from(files).filter((file) => file.type.startsWith("image/"));
 
       if (imageFiles.length === 0) {
@@ -2027,12 +2028,13 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
       }
 
       const uploadedAssets: MarketingAssetUpload[] = [];
+      const accessToken = await getAdminAccessToken();
 
       for (const file of imageFiles) {
-        const uploadTarget = await generateMarketingDraftUploadUrl({ adminKey: fallbackKey });
+        const uploadTarget = await generateMarketingDraftUploadUrl({ accessToken });
 
         if (uploadTarget.access !== "granted" || !uploadTarget.uploadUrl) {
-          throw new Error("That admin password did not match.");
+          throw new Error("Your WorkOS account is not allowed to upload photos.");
         }
 
         const uploadResponse = await fetch(uploadTarget.uploadUrl, {
@@ -2063,7 +2065,7 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
       return uploadedAssets;
     },
-    [fallbackKey, generateMarketingDraftUploadUrl]
+    [generateMarketingDraftUploadUrl, getAdminAccessToken]
   );
 
   const uploadMarketingAssets = useCallback(
@@ -2116,11 +2118,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
   const uploadMarketingReviewAssets = useCallback(
     async (files: FileList | File[]) => {
-      if (!fallbackKey) {
-        setMarketingOutputNotice("Unlock with the admin password before uploading photos.");
-        return;
-      }
-
       if (!selectedMarketingOutputSourceDraft?._id) {
         setMarketingOutputNotice("This draft is not linked to a source content item yet.");
         return;
@@ -2146,26 +2143,28 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
           notes: selectedMarketingOutputSourceDraft.notes ?? "",
         } satisfies Omit<MarketingDraft, "_id" | "createdAt" | "updatedAt">;
 
+        const accessToken = await getAdminAccessToken();
         const result = await updateMarketingDraft({
-          adminKey: fallbackKey,
+          accessToken,
           id: selectedMarketingOutputSourceDraft._id,
           draft: buildMarketingDraftPayload(nextDraft),
         });
 
         if (result.access !== "granted") {
-          throw new Error("That admin password did not match.");
+          throw new Error("Your WorkOS account is not allowed to update draft assets.");
         }
 
         setMarketingOutputNotice(
           `${uploadedAssets.length} photo${uploadedAssets.length === 1 ? "" : "s"} added to this draft review.`
         );
+        await loadInbox();
       } catch (error) {
         setMarketingOutputNotice(error instanceof Error ? error.message : "Photos could not be uploaded.");
       } finally {
         setMarketingReviewAssetUploading(false);
       }
     },
-    [buildMarketingDraftPayload, fallbackKey, selectedMarketingOutputSourceDraft, updateMarketingDraft, uploadFilesToMarketingStorage]
+    [buildMarketingDraftPayload, getAdminAccessToken, loadInbox, selectedMarketingOutputSourceDraft, updateMarketingDraft, uploadFilesToMarketingStorage]
   );
 
   const handleMarketingReviewAssetInput = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -2189,11 +2188,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     event.preventDefault();
     setMarketingDraftNotice(null);
 
-    if (!fallbackKey) {
-      setMarketingDraftNotice("Unlock with the admin password before saving marketing updates.");
-      return;
-    }
-
     const draftPayload = buildMarketingDraftPayload(marketingDraftForm);
 
     if (!draftPayload.title || !draftPayload.summary || !draftPayload.facts || draftPayload.channels.length === 0) {
@@ -2204,22 +2198,31 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setMarketingDraftSaving(true);
 
     try {
+      const accessToken = await getAdminAccessToken();
       if (selectedMarketingDraft?._id) {
         const result = await updateMarketingDraft({
-          adminKey: fallbackKey,
+          accessToken,
           id: selectedMarketingDraft._id,
           draft: draftPayload,
         });
-        setMarketingDraftNotice(result.access === "granted" ? "Content item updated." : "That admin password did not match.");
+        if (result.access === "granted") {
+          setMarketingDraftNotice("Content item updated.");
+          await loadInbox();
+        } else {
+          setMarketingDraftNotice("Your WorkOS account is not allowed to update content.");
+        }
       } else {
         const result = await createMarketingDraft({
-          adminKey: fallbackKey,
+          accessToken,
           draft: draftPayload,
         });
-        setMarketingDraftNotice(result.access === "granted" ? "Content item added to the queue." : "That admin password did not match.");
         if (result.access === "granted") {
+          setMarketingDraftNotice("Content item added to the queue.");
           setSelectedMarketingDraftId(null);
           setMarketingDraftForm(emptyMarketingDraftForm);
+          await loadInbox();
+        } else {
+          setMarketingDraftNotice("Your WorkOS account is not allowed to create content.");
         }
       }
     } catch (error) {
@@ -2232,20 +2235,19 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const handleSeedMarketingExamples = async () => {
     setMarketingDraftNotice(null);
 
-    if (!fallbackKey) {
-      setMarketingDraftNotice("Unlock with the admin password before loading sample content.");
-      return;
-    }
-
     try {
-      const result = await seedSampleMarketingQueue({ adminKey: fallbackKey });
-      setMarketingDraftNotice(
-        result.access === "granted"
-          ? result.inserted > 0
+      const accessToken = await getAdminAccessToken();
+      const result = await seedSampleMarketingQueue({ accessToken });
+      if (result.access === "granted") {
+        setMarketingDraftNotice(
+          result.inserted > 0
             ? "Sample marketing content loaded."
             : "Sample content was skipped because the queue already has items."
-          : "That admin password did not match."
-      );
+        );
+        await loadInbox();
+      } else {
+        setMarketingDraftNotice("Your WorkOS account is not allowed to load sample content.");
+      }
     } catch (error) {
       setMarketingDraftNotice(error instanceof Error ? error.message : "Sample content could not be loaded.");
     }
@@ -2254,23 +2256,22 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const handleImportBellPhotoPromo = async () => {
     setMarketingDraftNotice(null);
 
-    if (!fallbackKey) {
-      setMarketingDraftNotice("Unlock with the admin password before loading the bell-photo promo.");
-      return;
-    }
-
     try {
-      const result = await importBellPhotoPromo({ adminKey: fallbackKey });
+      const accessToken = await getAdminAccessToken();
+      const result = await importBellPhotoPromo({ accessToken });
       if (result.access === "granted" && result.inserted > 0) {
         setShouldAutoSelectLatestOutput(true);
       }
-      setMarketingDraftNotice(
-        result.access === "granted"
-          ? result.inserted > 0
+      if (result.access === "granted") {
+        setMarketingDraftNotice(
+          result.inserted > 0
             ? "Bell-photo promo imported into Content Queue and Generated Drafts."
             : "Bell-photo promo was skipped because it already exists."
-          : "That admin password did not match."
-      );
+        );
+        await loadInbox();
+      } else {
+        setMarketingDraftNotice("Your WorkOS account is not allowed to import the bell-photo promo.");
+      }
     } catch (error) {
       setMarketingDraftNotice(error instanceof Error ? error.message : "Bell-photo promo could not be imported.");
     }
@@ -2279,18 +2280,16 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const handleGenerateMarketingPack = async () => {
     setMarketingDraftNotice(null);
 
-    if (!fallbackKey) {
-      setMarketingDraftNotice("Unlock with the admin password before generating drafts.");
-      return;
-    }
-
     setMarketingGenerationLoading(true);
 
     try {
-      const result = await generateMarketingPack({ adminKey: fallbackKey });
+      const accessToken = await getAdminAccessToken();
+      const result = await generateMarketingPack({ accessToken });
       setMarketingGeneration(result as MarketingGenerationResult);
       if (result.access !== "granted") {
-        setMarketingDraftNotice("That admin password did not match.");
+        setMarketingDraftNotice("Your WorkOS account is not allowed to generate drafts.");
+      } else {
+        await loadInbox();
       }
     } catch (error) {
       setMarketingDraftNotice(error instanceof Error ? error.message : "Marketing drafts could not be generated.");
@@ -2325,11 +2324,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   const saveMarketingOutput = async (statusOverride?: MarketingOutputStatus) => {
     setMarketingOutputNotice(null);
 
-    if (!fallbackKey) {
-      setMarketingOutputNotice("Unlock with the admin password before updating generated drafts.");
-      return false;
-    }
-
     if (!selectedMarketingOutput?._id) {
       setMarketingOutputNotice("Select a generated draft first.");
       return false;
@@ -2345,8 +2339,9 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setMarketingOutputSaving(true);
 
     try {
+      const accessToken = await getAdminAccessToken();
       const result = await updateMarketingOutput({
-        adminKey: fallbackKey,
+        accessToken,
         id: selectedMarketingOutput._id,
         output: {
           title: marketingOutputForm.title.trim(),
@@ -2367,7 +2362,7 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
           if (selectedMarketingOutputSourceDraft.approvalStatus !== sourceApprovalStatus) {
             await updateMarketingDraft({
-              adminKey: fallbackKey,
+              accessToken,
               id: selectedMarketingOutputSourceDraft._id,
               draft: buildMarketingDraftPayload({
                 title: selectedMarketingOutputSourceDraft.title,
@@ -2401,9 +2396,10 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
           setMarketingOutputNotice("Generated draft updated.");
         }
 
+        await loadInbox();
         return true;
       } else {
-        setMarketingOutputNotice("That admin password did not match.");
+        setMarketingOutputNotice("Your WorkOS account is not allowed to update generated drafts.");
         return false;
       }
     } catch (error) {
@@ -2415,11 +2411,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
   };
 
   const handleAutoPostApprovedDraft = async () => {
-    if (!fallbackKey) {
-      setMarketingOutputNotice("Unlock with the admin password before auto-posting.");
-      return;
-    }
-
     if (!selectedMarketingOutput?._id) {
       setMarketingOutputNotice("Select a generated draft first.");
       return;
@@ -2434,13 +2425,14 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     setMarketingOutputPublishing(true);
 
     try {
+      const accessToken = await getAdminAccessToken();
       const result = await requestMarketingApproval({
-        adminKey: fallbackKey,
+        accessToken,
         id: selectedMarketingOutput._id,
       });
 
       if (result.access !== "granted") {
-        setMarketingOutputNotice("That admin password did not match.");
+        setMarketingOutputNotice("Your WorkOS account is not allowed to request approval.");
         return;
       }
       setMarketingOutputNotice(result.message);
@@ -2456,46 +2448,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     await saveMarketingOutput();
   };
 
-  const handlePasswordSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmedEmail = fallbackEmail.trim();
-    const trimmedKey = fallbackInput.trim();
-
-    if (!isConfiguredAdminEmail(trimmedEmail)) {
-      setFallbackError("That admin username is not recognized.");
-      setFallbackKey("");
-      window.localStorage.removeItem(ADMIN_KEY_STORAGE);
-      return;
-    }
-
-    if (!trimmedKey) {
-      setFallbackError("Enter the admin password.");
-      setFallbackKey("");
-      window.localStorage.removeItem(ADMIN_KEY_STORAGE);
-      return;
-    }
-
-    window.localStorage.setItem(ADMIN_EMAIL_STORAGE, trimmedEmail);
-    if (trimmedKey) {
-      window.localStorage.setItem(ADMIN_KEY_STORAGE, trimmedKey);
-    }
-
-    setFallbackError(null);
-    setFallbackKey(trimmedKey);
-    setAdminResult(null);
-    setSelectedId(null);
-    setSelectedMarketingDraftId(null);
-    setSelectedMarketingOutputId(null);
-  };
-
   const handleSignOut = () => {
     setAdminResult(null);
-    window.localStorage.removeItem(ADMIN_EMAIL_STORAGE);
-    window.localStorage.removeItem(ADMIN_KEY_STORAGE);
-    setFallbackEmail("");
-    setFallbackInput("");
-    setFallbackKey("");
-    setFallbackError(null);
     setSelectedId(null);
     setSelectedMarketingDraftId(null);
     setSelectedMarketingOutputId(null);
@@ -2509,43 +2463,21 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
     <>
       {access === "missing" && (
         <div className="border border-destructive/30 bg-destructive/10 p-4 text-sm text-foreground">
-          WorkOS admin access is not fully configured. Set <span className="font-semibold">WORKOS_CLIENT_ID</span> and either{" "}
-          <span className="font-semibold">WORKOS_ADMIN_USER_IDS</span> or{" "}
-          <span className="font-semibold">WORKOS_API_KEY</span> plus{" "}
-          <span className="font-semibold">WORKOS_ADMIN_EMAILS</span> in Convex.
+          WorkOS admin access is not fully configured. Set <span className="font-semibold">WORKOS_CLIENT_ID</span> and{" "}
+          <span className="font-semibold">BACKOFFICE_WORKOS_ADMIN_USER_IDS</span> in Convex.
         </div>
       )}
       {access === "denied" && (
         <div className="flex flex-col gap-3 border border-destructive/30 bg-destructive/10 p-4 text-sm text-foreground sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <p>
-              {isUsingPassword
-                ? "That admin password did not match. Try again with the current password."
-                : "Your WorkOS account is not allowed to view this admin portal."}
-            </p>
-            {!isUsingPassword && user && (
-              <p className="text-muted-foreground">
-                Signed in as {user.email ?? "unknown email"}
-                {user.id ? (
-                  <>
-                    {" "}
-                    with WorkOS user ID <span className="font-mono text-xs text-foreground">{user.id}</span>.
-                  </>
-                ) : null}
-              </p>
-            )}
-          </div>
+          <span>Your WorkOS account is not allowed to view this admin portal.</span>
           <button
             type="button"
             onClick={handleSignOut}
             className="w-fit rounded-[8px] bg-cajun px-3 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-cajun-light"
           >
-            {isUsingPassword ? "Enter password again" : "Sign out"}
+            Sign out
           </button>
         </div>
-      )}
-      {fallbackError && (
-        <div className="border border-destructive/30 bg-destructive/10 p-4 text-sm text-foreground">{fallbackError}</div>
       )}
       {inboxError && (
         <div className="flex flex-col gap-3 border border-destructive/30 bg-destructive/10 p-4 text-sm text-foreground sm:flex-row sm:items-center sm:justify-between">
@@ -2557,42 +2489,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
           >
             Try again
           </button>
-        </div>
-      )}
-      {showPasswordFallback && (
-        <div className="border border-border bg-card p-4 text-sm text-foreground">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-            <div className="space-y-1">
-              <p className="font-semibold">Use the admin password to review product quantities.</p>
-              <p className="text-muted-foreground">
-                If WorkOS access is unavailable right now, the password fallback will still unlock products and inventory.
-              </p>
-            </div>
-            <form onSubmit={handlePasswordSubmit} className="flex w-full max-w-md flex-col gap-3">
-              <input
-                type="email"
-                value={fallbackEmail}
-                onChange={(event) => setFallbackEmail(event.target.value)}
-                placeholder="Admin email"
-                autoComplete="username"
-                className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-              />
-              <input
-                type="password"
-                value={fallbackInput}
-                onChange={(event) => setFallbackInput(event.target.value)}
-                placeholder="Admin password"
-                autoComplete="current-password"
-                className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-              />
-              <button
-                type="submit"
-                className="rounded-[8px] border border-border px-4 py-3 font-semibold text-foreground transition-colors hover:bg-muted"
-              >
-                Unlock with password
-              </button>
-            </form>
-          </div>
         </div>
       )}
     </>
@@ -4973,7 +4869,7 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="submit"
-            disabled={productSaving || !fallbackKey}
+            disabled={productSaving || !isUnlocked}
             className="rounded-[8px] bg-cajun px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-cajun-light disabled:cursor-not-allowed disabled:opacity-50"
           >
             {productSaving ? "Saving..." : "Save Product"}
@@ -5014,12 +4910,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
               <tr>
                 <td className="px-5 py-5 text-muted-foreground" colSpan={8}>
                   Unlock the portal to manage products.
-                </td>
-              </tr>
-            ) : isUsingPassword && productResult === undefined ? (
-              <tr>
-                <td className="px-5 py-5 text-muted-foreground" colSpan={8}>
-                  Loading products...
                 </td>
               </tr>
             ) : visibleProducts.length === 0 ? (
@@ -5099,12 +4989,6 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
                   Unlock the portal to review inventory.
                 </td>
               </tr>
-            ) : isUsingPassword && productResult === undefined ? (
-              <tr>
-                <td className="px-5 py-5 text-muted-foreground" colSpan={5}>
-                  Loading inventory...
-                </td>
-              </tr>
             ) : visibleProducts.length === 0 ? (
               <tr>
                 <td className="px-5 py-5 text-muted-foreground" colSpan={5}>
@@ -5181,31 +5065,31 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
           <div>
             <h2 className="font-serif text-2xl font-bold text-foreground">Fulfillment</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Move orders from intake to kitchen, then mark them ready and completed.
+              Move orders from new to confirmed, then mark them completed.
             </p>
           </div>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-[8px] border border-red-200 bg-red-50 p-4">
+              <p className="text-xs font-bold uppercase text-red-800">Overdue</p>
+              <p className="mt-2 text-2xl font-bold text-red-900">{isUnlocked ? fulfillmentOverdueCount : "-"}</p>
+            </div>
             <div className="rounded-[8px] border border-border bg-background p-4">
               <p className="text-xs font-bold uppercase text-muted-foreground">Due Soon</p>
               <p className="mt-2 text-2xl font-bold text-foreground">{isUnlocked ? fulfillmentDueSoon : "-"}</p>
-            </div>
-            <div className="rounded-[8px] border border-border bg-background p-4">
-              <p className="text-xs font-bold uppercase text-muted-foreground">In Kitchen</p>
-              <p className="mt-2 text-2xl font-bold text-foreground">{isUnlocked ? fulfillmentInKitchenCount : "-"}</p>
-            </div>
-            <div className="rounded-[8px] border border-border bg-background p-4">
-              <p className="text-xs font-bold uppercase text-muted-foreground">Ready</p>
-              <p className="mt-2 text-2xl font-bold text-foreground">{isUnlocked ? fulfillmentReadyCount : "-"}</p>
             </div>
           </div>
         </div>
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[minmax(0,1.5fr)_minmax(360px,0.8fr)]">
-        <div className="overflow-x-auto">
-          <div className="grid min-w-[1200px] gap-4 xl:grid-cols-3 2xl:grid-cols-6">
+      <div>
+        <div ref={fulfillmentBoardRef} className="overflow-x-auto pb-3">
+          <div className="grid min-w-[1200px] grid-cols-4 gap-4">
             {fulfillmentColumns.map((column) => (
-              <section key={column.status} className="border border-border bg-card">
+              <section
+                key={column.status}
+                data-fulfillment-status={column.status}
+                className="border border-border bg-card"
+              >
                 <div className="border-b border-border p-4">
                   <div className="flex items-center justify-between gap-3">
                     <h3 className="font-serif text-xl font-bold text-foreground">{column.label}</h3>
@@ -5250,8 +5134,17 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
                           {order.items.reduce((sum, item) => sum + item.quantity, 0)} total item{order.items.length === 1 ? "" : "s"}
                         </p>
                         <p className="mt-1 text-sm text-muted-foreground">
-                          {order.neededBy ? `Needed by ${order.neededBy}` : "No target time yet"}
+                          {order.dueAt
+                            ? `Due ${formatDate(order.dueAt)}`
+                            : order.neededBy
+                              ? `Due ${order.neededBy}`
+                              : "Due date pending"}
                         </p>
+                        {order.dueAt && order.dueAt < Date.now() && column.status !== "completed" && column.status !== "canceled" ? (
+                          <p className="mt-2 text-xs font-bold uppercase text-red-700">
+                            Overdue{order.overdueNoticeSentAt ? " · Notice sent" : ""}
+                          </p>
+                        ) : null}
                         {order.assignedTo ? (
                           <p className="mt-1 text-xs font-semibold uppercase text-muted-foreground">Owner: {order.assignedTo}</p>
                         ) : null}
@@ -5264,7 +5157,35 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
           </div>
         </div>
 
-        <aside className="border border-border bg-card p-5">
+        {selectedFulfillmentOrderId ? (
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-foreground/40"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) {
+                setSelectedFulfillmentOrderId(null);
+                setFulfillmentNotice(null);
+              }
+            }}
+          >
+        <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label="Fulfillment order detail"
+          className="h-full w-full max-w-2xl overflow-y-auto border-l border-border bg-card p-5 shadow-2xl sm:p-7"
+        >
+          <div className="mb-5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedFulfillmentOrderId(null);
+                setFulfillmentNotice(null);
+              }}
+              aria-label="Close fulfillment detail"
+              className="rounded-[8px] border border-border p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <X size={20} />
+            </button>
+          </div>
           {!selectedFulfillmentOrder ? (
             <div className="flex min-h-[420px] items-center justify-center text-center">
               <div>
@@ -5368,6 +5289,11 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
 
               <div className="grid gap-3 text-sm text-muted-foreground">
                 <p>
+                  Due: <span className={`font-semibold ${selectedFulfillmentOrder.dueAt && selectedFulfillmentOrder.dueAt < Date.now() && selectedFulfillmentStatus !== "completed" && selectedFulfillmentStatus !== "canceled" ? "text-red-700" : "text-foreground"}`}>
+                    {selectedFulfillmentOrder.dueAt ? formatDate(selectedFulfillmentOrder.dueAt) : "Not set"}
+                  </span>
+                </p>
+                <p>
                   Created: <span className="font-semibold text-foreground">{formatDate(selectedFulfillmentOrder.createdAt)}</span>
                 </p>
                 <p>
@@ -5387,9 +5313,43 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
               ) : null}
 
               <div className="flex flex-wrap gap-2">
+                {selectedFulfillmentNextStatus ? (
+                  <button
+                    type="button"
+                    onClick={() => void saveFulfillmentPlan(selectedFulfillmentNextStatus)}
+                    disabled={fulfillmentSaving || !isUnlocked}
+                    className="rounded-[8px] bg-green-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {fulfillmentSaving
+                      ? "Moving..."
+                      : selectedFulfillmentNextStatus === "completed"
+                        ? "Complete Order"
+                        : `Move to ${formatLabel(selectedFulfillmentNextStatus)}`}
+                  </button>
+                ) : null}
+                {selectedFulfillmentStatus !== "canceled" && selectedFulfillmentStatus !== "completed" ? (
+                  <button
+                    type="button"
+                    onClick={() => void saveFulfillmentPlan("canceled")}
+                    disabled={fulfillmentSaving || !isUnlocked}
+                    className="rounded-[8px] border border-red-700 px-4 py-3 text-sm font-semibold text-red-800 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {fulfillmentSaving ? "Canceling..." : "Cancel Order"}
+                  </button>
+                ) : null}
+                {selectedFulfillmentStatus === "canceled" ? (
+                  <button
+                    type="button"
+                    onClick={() => void saveFulfillmentPlan("new")}
+                    disabled={fulfillmentSaving || !isUnlocked}
+                    className="rounded-[8px] border border-border px-4 py-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {fulfillmentSaving ? "Restoring..." : "Restore to New"}
+                  </button>
+                ) : null}
                 <button
                   type="submit"
-                  disabled={fulfillmentSaving || !fallbackKey}
+                  disabled={fulfillmentSaving || !isUnlocked}
                   className="rounded-[8px] bg-cajun px-4 py-3 text-sm font-semibold text-primary-foreground transition-colors hover:bg-cajun-light disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {fulfillmentSaving ? "Saving..." : "Save Fulfillment Plan"}
@@ -5408,6 +5368,8 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
             </form>
           )}
         </aside>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -5505,13 +5467,13 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
               <ArrowLeft size={15} />
               Website
             </Link>
-            {(user || fallbackKey) && (
+            {user && (
               <button
                 type="button"
                 onClick={handleSignOut}
                 className="rounded-[8px] border border-border px-3 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
               >
-                {user ? "Sign out" : "Lock portal"}
+                Sign out
               </button>
             )}
           </div>
@@ -5524,7 +5486,7 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
             <p className="text-sm text-muted-foreground">Checking your WorkOS session...</p>
           </div>
         </section>
-      ) : !user && !fallbackKey ? (
+      ) : !user ? (
         <section className="container mx-auto px-4 py-12">
           <div className="mx-auto max-w-md space-y-5 border border-border bg-card p-6 shadow-sm">
             <div className="flex h-12 w-12 items-center justify-center rounded-[8px] bg-cajun/10 text-cajun">
@@ -5533,46 +5495,19 @@ const AdminPortalContent = ({ getAccessToken, authLoading, signIn, signOut, user
             <div>
               <h1 className="font-serif text-3xl font-bold text-foreground">Admin Portal</h1>
               <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                Log in with the admin email and password to manage messages, orders, customers, and operations.
+                Sign in to manage messages, orders, customers, and operations.
               </p>
             </div>
-            <div>
-              <form onSubmit={handlePasswordSubmit} className="space-y-3">
-                <input
-                  type="email"
-                  value={fallbackEmail}
-                  onChange={(event) => setFallbackEmail(event.target.value)}
-                  placeholder="Admin email"
-                  autoComplete="username"
-                  className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-                />
-                <input
-                  type="password"
-                  value={fallbackInput}
-                  onChange={(event) => setFallbackInput(event.target.value)}
-                  placeholder="Admin password"
-                  autoComplete="current-password"
-                  className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-                />
-                {fallbackError && <p className="text-sm text-destructive">{fallbackError}</p>}
-                <button
-                  type="submit"
-                  className="w-full rounded-[8px] bg-cajun px-4 py-3 font-semibold text-primary-foreground transition-colors hover:bg-cajun-light"
-                >
-                  Log in
-                </button>
-              </form>
-            </div>
-            <div className="border-t border-border pt-5">
-              <p className="mb-3 text-sm font-semibold text-foreground">Or use WorkOS</p>
-              <button
-                type="button"
-                onClick={() => signIn({ screenHint: "sign-in" })}
-                className="w-full rounded-[8px] border border-border px-4 py-3 font-semibold text-foreground transition-colors hover:bg-muted"
-              >
-                Sign in with WorkOS
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => signIn({ screenHint: "sign-in" })}
+              className="w-full rounded-[8px] bg-cajun px-4 py-3 font-semibold text-primary-foreground transition-colors hover:bg-cajun-light"
+            >
+              Sign in with WorkOS
+            </button>
+            <p className="border-t border-border pt-5 text-sm leading-relaxed text-muted-foreground">
+              Each admin uses their own WorkOS login. Access is granted by adding their email to the authorized admin list.
+            </p>
           </div>
         </section>
       ) : (
@@ -5648,135 +5583,27 @@ const AdminPortalWithAuth = () => {
       authLoading={authLoading}
       signIn={signIn}
       signOut={signOut}
-      user={user ? { id: user.id, email: user.email } : null}
+      user={user ? { email: user.email } : null}
     />
   );
 };
 
-const AdminPortalPasswordOnly = () => (
-  <AdminPortalContent
-    getAccessToken={async () => ""}
-    authLoading={false}
-    signIn={() => {}}
-    signOut={() => {}}
-    user={null}
-  />
-);
-
-const AdminPasswordGate = () => {
-  const [emailInput, setEmailInput] = useState(getStoredAdminEmail);
-  const [passwordInput, setPasswordInput] = useState("");
-  const [isUnlocked, setIsUnlocked] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmedEmail = emailInput.trim();
-    const trimmedKey = passwordInput.trim();
-
-    if (!isConfiguredAdminEmail(trimmedEmail)) {
-      setLoginError("That admin username is not recognized.");
-      return;
-    }
-
-    if (!trimmedKey) {
-      setLoginError("Enter the admin password.");
-      return;
-    }
-
-    window.localStorage.setItem(ADMIN_EMAIL_STORAGE, trimmedEmail);
-    window.localStorage.setItem(ADMIN_KEY_STORAGE, trimmedKey);
-    setLoginError(null);
-    setIsUnlocked(true);
-  };
-
-  if (isUnlocked) {
-    return <AdminPortalPasswordOnly />;
-  }
-
-  return (
-    <main className="min-h-screen bg-background text-foreground">
-      <section className="container mx-auto px-4 py-12">
-        <div className="mx-auto max-w-md space-y-5 border border-border bg-card p-6 shadow-sm">
-          <div className="flex h-12 w-12 items-center justify-center rounded-[8px] bg-cajun/10 text-cajun">
-            <Lock size={22} />
-          </div>
-          <div>
-            <h1 className="font-serif text-3xl font-bold text-foreground">Admin Portal</h1>
-            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-              Enter the admin email and password to manage messages, orders, customers, and operations.
-            </p>
-          </div>
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <input
-              type="email"
-              value={emailInput}
-              onChange={(event) => setEmailInput(event.target.value)}
-              placeholder="Admin email"
-              autoComplete="username"
-              className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-            />
-            <input
-              type="password"
-              value={passwordInput}
-              onChange={(event) => setPasswordInput(event.target.value)}
-              placeholder="Admin password"
-              autoComplete="current-password"
-              className="w-full rounded-[8px] border border-border bg-background px-4 py-3 text-foreground outline-none transition-all focus:ring-2 focus:ring-cajun/50"
-            />
-            {loginError && <p className="text-sm text-destructive">{loginError}</p>}
-            <button
-              type="submit"
-              className="w-full rounded-[8px] bg-cajun px-4 py-3 font-semibold text-primary-foreground transition-colors hover:bg-cajun-light"
-            >
-              Log in
-            </button>
-          </form>
-        </div>
-      </section>
-    </main>
-  );
-};
-
-type WorkOSBoundaryProps = {
-  children: ReactNode;
-};
-
-type WorkOSBoundaryState = {
-  hasError: boolean;
-};
-
-class WorkOSBoundary extends Component<WorkOSBoundaryProps, WorkOSBoundaryState> {
-  state: WorkOSBoundaryState = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("WorkOS admin auth failed to render", error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return <AdminPortalPasswordOnly />;
-    }
-
-    return this.props.children;
-  }
-}
-
 const Admin = () => {
   if (!workosClientId) {
-    return <AdminPasswordGate />;
+    return <AdminConfigurationMissing />;
   }
 
   return (
-    <WorkOSBoundary>
-      <AuthKitProvider clientId={workosClientId} apiHostname={workosApiHostname}>
-        <AdminPortalWithAuth />
-      </AuthKitProvider>
-    </WorkOSBoundary>
+    <AuthKitProvider
+      clientId={workosClientId}
+      apiHostname={workosApiHostname}
+      redirectUri={`${window.location.origin}/admin`}
+      onRefreshFailure={({ signIn }) => {
+        void signIn({ screenHint: "sign-in" });
+      }}
+    >
+      <AdminPortalWithAuth />
+    </AuthKitProvider>
   );
 };
 

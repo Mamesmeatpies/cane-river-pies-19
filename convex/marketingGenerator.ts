@@ -2,41 +2,21 @@ import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
+import { marketingAssetOptions } from "../shared/marketingAssets";
+import { getLegacyAdminAccess, verifyAdminAccess } from "./adminAccess";
 
 type MarketingDraftDoc = Doc<"marketingDrafts">;
 type GenerationMode = "manual" | "social" | "weekly";
 
-const allMarketingPhotoAssets = [
-  "src/assets/mini-pies-tray.png",
-  "src/assets/product-mini.jpg",
-  "src/assets/product-spicy.png",
-  "src/assets/product-beef-pork.jpg",
-  "src/assets/product-spicy.jpg",
-  "src/assets/product-turkey.png",
-  "src/assets/product-turkey.jpg",
-  "src/assets/hero-meat-pies.png",
-  "src/assets/hero-meatpies.jpg",
-  "src/assets/mame-kitchen-1.jpg",
-  "src/assets/mame-kitchen-2.jpg",
-  "src/assets/mame-portrait-2026.jpg",
-  "src/assets/mame-portrait-2026 2.jpg",
-];
-
-const getAdminAccess = (adminKey: string) => {
-  const configuredKey = process.env.ADMIN_PORTAL_KEY;
-
-  if (!configuredKey) {
-    return "missing" as const;
-  }
-
-  if (adminKey !== configuredKey) {
-    return "denied" as const;
-  }
-
-  return "granted" as const;
-};
+const allMarketingPhotoAssets = marketingAssetOptions;
 
 const buildChannelLabel = (channels: string[]) => channels.slice(0, 2).join(" / ") || "Social";
+
+const findSourceDraftId = (
+  sourceDrafts: MarketingDraftDoc[],
+  draft: { title: string; sourceType?: string }
+) =>
+  sourceDrafts.find((sourceDraft) => sourceDraft.title === draft.title && sourceDraft.type === draft.sourceType)?._id;
 
 const summarizeFacts = (facts: string) =>
   facts
@@ -46,7 +26,7 @@ const summarizeFacts = (facts: string) =>
     .slice(0, 3);
 
 const buildPreferredAssetHint = (draft: MarketingDraftDoc) => {
-  if (draft.assetLinks && draft.assetLinks.length > 0) {
+  if ((draft.assetLinks && draft.assetLinks.length > 0) || (draft.assetUploads && draft.assetUploads.length > 0)) {
     return "Use the linked asset from the content queue, and pull in any additional relevant photo from the full Mame photo library when needed.";
   }
 
@@ -101,6 +81,7 @@ const buildFallbackPack = (drafts: MarketingDraftDoc[]) => {
 
       return {
         title: draft.title,
+        sourceId: draft._id,
         sourceType: draft.type,
         channelLabel: buildChannelLabel(draft.channels),
         caption,
@@ -139,6 +120,7 @@ const shapePackForMode = <
     generatedAt: number;
     socialDrafts: Array<{
       title: string;
+      sourceId?: string;
       sourceType?: string;
       channelLabel: string;
       caption: string;
@@ -245,7 +227,7 @@ export const listGeneratedPacksForAdmin = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const access = getLegacyAdminAccess(args.adminKey);
 
     if (access !== "granted") {
       return {
@@ -292,6 +274,7 @@ export const saveGeneratedPackInternal = internalMutation({
     socialDrafts: v.array(
       v.object({
         title: v.string(),
+        sourceId: v.optional(v.id("marketingDrafts")),
         sourceType: v.string(),
         channelLabel: v.string(),
         caption: v.string(),
@@ -327,10 +310,11 @@ export const saveGeneratedPackInternal = internalMutation({
 
 export const generateForAdmin = action({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
@@ -441,6 +425,7 @@ export const generateForAdmin = action({
         sourceCount: sourceDrafts.length,
         socialDrafts: pack.socialDrafts.map((draft) => ({
           title: draft.title,
+          sourceId: findSourceDraftId(sourceDrafts, draft) ?? draft.sourceId,
           sourceType: draft.sourceType,
           channelLabel: draft.channelLabel,
           caption: draft.caption,
@@ -565,6 +550,7 @@ export const generateScheduledPack = internalAction({
         sourceCount: sourceDrafts.length,
         socialDrafts: pack.socialDrafts.map((draft) => ({
           title: draft.title,
+          sourceId: findSourceDraftId(sourceDrafts, draft) ?? draft.sourceId,
           sourceType: draft.sourceType ?? "",
           channelLabel: draft.channelLabel,
           caption: draft.caption,
@@ -600,10 +586,11 @@ export const generateScheduledPack = internalAction({
 
 export const seedSampleQueueForAdmin = mutation({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
@@ -681,10 +668,11 @@ export const seedSampleQueueForAdmin = mutation({
 
 export const importBellPhotoPromoForAdmin = mutation({
   args: {
-    adminKey: v.string(),
+    adminKey: v.optional(v.string()),
+    accessToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const access = getAdminAccess(args.adminKey);
+    const { access } = await verifyAdminAccess(args);
 
     if (access !== "granted") {
       return {
