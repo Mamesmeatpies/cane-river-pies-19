@@ -20,6 +20,17 @@ const ContactSection = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const message = form.message.trim();
+    if (message.length < 8) {
+      toast({
+        title: "Please add more information",
+        description: "Tell us a little more so we can understand how to help. Please enter at least 8 characters.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -27,7 +38,7 @@ const ContactSection = () => {
         name: form.name.trim(),
         email: form.email.trim(),
         phone: form.phone.trim() || undefined,
-        message: form.message.trim(),
+        message,
         honeypot: contactHoneypot,
         formStartedAt: contactStartedAt.current,
       });
@@ -229,12 +240,16 @@ const ContactSection = () => {
             <textarea
               placeholder="Your Message"
               required
+              minLength={8}
               maxLength={1000}
               rows={5}
               value={form.message}
               onChange={(e) => setForm({ ...form, message: e.target.value })}
               className="w-full px-5 py-4 rounded-xl border border-border bg-card text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-cajun/50 transition-all resize-none"
             />
+            <p className="-mt-2 text-xs text-muted-foreground">
+              Please include enough detail for us to help—at least 8 characters.
+            </p>
             <button
               type="submit"
               disabled={submitting}
